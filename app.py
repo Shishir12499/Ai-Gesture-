@@ -3,9 +3,33 @@ import numpy as np
 import streamlit as st
 from PIL import Image
 
+try:
+    import mediapipe as mp
+except ImportError:
+    mp = None
+
 
 st.set_page_config(page_title="AI Hand Gesture Detection")
 st.title("AI Hand Gesture Motion Detection App")
+
+
+FACE_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+)
+
+
+@st.cache_resource
+def get_hand_detector():
+    if mp is None:
+        return None
+
+    return mp.solutions.hands.Hands(
+        static_image_mode=False,
+        max_num_hands=2,
+        model_complexity=1,
+        min_detection_confidence=0.6,
+        min_tracking_confidence=0.5,
+    )
 
 
 def image_file_to_bgr(image_file):
@@ -14,20 +38,198 @@ def image_file_to_bgr(image_file):
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
+def landmark_point(landmarks, index):
+    point = landmarks[index]
+    return np.array([point.x, point.y, point.z], dtype=np.float32)
+
+
+def joint_angle(first, middle, last):
+    first_vector = first - middle
+    last_vector = last - middle
+    first_length = np.linalg.norm(first_vector)
+    last_length = np.linalg.norm(last_vector)
+
+    if first_length == 0 or last_length == 0:
+        return 0
+
+    cosine = np.dot(first_vector, last_vector) / (first_length * last_length)
+    return np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+
+
+def finger_is_open(landmarks, mcp_idx, pip_idx, dip_idx, tip_idx):
+    wrist = landmark_point(landmarks, 0)
+    mcp = landmark_point(landmarks, mcp_idx)
+    pip = landmark_point(landmarks, pip_idx)
+    dip = landmark_point(landmarks, dip_idx)
+    tip = landmark_point(landmarks, tip_idx)
+
+    palm_size = max(np.linalg.norm(landmark_point(landmarks, 9) - wrist), 0.001)
+    tip_reaches_out = np.linalg.norm(tip - wrist) > np.linalg.norm(pip - wrist) + (
+        palm_size * 0.08
+    )
+    finger_is_straight = joint_angle(mcp, pip, dip) > 145 and joint_angle(
+        pip, dip, tip
+    ) > 145
+
+    return tip_reaches_out and finger_is_straight
+
+
+def thumb_is_open(landmarks):
+    wrist = landmark_point(landmarks, 0)
+    thumb_cmc = landmark_point(landmarks, 1)
+    thumb_mcp = landmark_point(landmarks, 2)
+    thumb_ip = landmark_point(landmarks, 3)
+    thumb_tip = landmark_point(landmarks, 4)
+    index_mcp = landmark_point(landmarks, 5)
+
+    palm_size = max(np.linalg.norm(landmark_point(landmarks, 9) - wrist), 0.001)
+    thumb_reaches_out = np.linalg.norm(thumb_tip - wrist) > np.linalg.norm(
+        thumb_ip - wrist
+    ) + (palm_size * 0.04)
+    thumb_is_straight = joint_angle(thumb_cmc, thumb_mcp, thumb_ip) > 135 and joint_angle(
+        thumb_mcp, thumb_ip, thumb_tip
+    ) > 135
+    away_from_palm = np.linalg.norm(thumb_tip - index_mcp) > palm_size * 0.45
+
+    return thumb_reaches_out and thumb_is_straight and away_from_palm
+
+
+def count_landmark_fingers(hand_landmarks):
+    landmarks = hand_landmarks.landmark
+
+    fingers = int(thumb_is_open(landmarks))
+    fingers += int(finger_is_open(landmarks, 5, 6, 7, 8))
+    fingers += int(finger_is_open(landmarks, 9, 10, 11, 12))
+    fingers += int(finger_is_open(landmarks, 13, 14, 15, 16))
+    fingers += int(finger_is_open(landmarks, 17, 18, 19, 20))
+
+    return fingers
+
+
+def gesture_from_total_fingers(finger_count, hand_count):
+    if hand_count == 0:
+        return "No Hand"
+    if finger_count == 0:
+        return "Fist"
+    if finger_count == 1:
+        return "1 Finger"
+    return f"{finger_count} Fingers"
+
+
+def draw_gesture_label(output, gesture):
+    cv2.putText(
+        output,
+        gesture,
+        (30, 60),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.4,
+        (0, 255, 0),
+        3,
+    )
+
+
+def detect_gesture_with_landmarks(frame):
+    hand_detector = get_hand_detector()
+    if hand_detector is None:
+        return None
+
+    output = frame.copy()
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    result = hand_detector.process(rgb)
+
+    if not result.multi_hand_landmarks:
+        mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        return output, mask, "No Hand"
+
+    mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+    total_fingers = 0
+
+    for hand_landmarks in result.multi_hand_landmarks:
+        total_fingers += count_landmark_fingers(hand_landmarks)
+
+        points = np.array(
+            [
+                (int(point.x * frame.shape[1]), int(point.y * frame.shape[0]))
+                for point in hand_landmarks.landmark
+            ],
+            dtype=np.int32,
+        )
+        hull = cv2.convexHull(points)
+        cv2.fillConvexPoly(mask, hull, 255)
+
+        mp.solutions.drawing_utils.draw_landmarks(
+            output,
+            hand_landmarks,
+            mp.solutions.hands.HAND_CONNECTIONS,
+        )
+
+    gesture = gesture_from_total_fingers(total_fingers, len(result.multi_hand_landmarks))
+    draw_gesture_label(output, gesture)
+    return output, mask, gesture
+
+
+def remove_face_regions(frame, mask):
+    if FACE_CASCADE.empty():
+        return mask
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    faces = FACE_CASCADE.detectMultiScale(
+        gray,
+        scaleFactor=1.1,
+        minNeighbors=5,
+        minSize=(80, 80),
+    )
+
+    clean_mask = mask.copy()
+    height, width = clean_mask.shape[:2]
+    for x, y, w, h in faces:
+        padding_x = int(w * 0.25)
+        padding_y = int(h * 0.35)
+        x1 = max(0, x - padding_x)
+        y1 = max(0, y - padding_y)
+        x2 = min(width, x + w + padding_x)
+        y2 = min(height, y + h + padding_y)
+        cv2.rectangle(clean_mask, (x1, y1), (x2, y2), 0, -1)
+
+    return clean_mask
+
+
 def build_hand_mask(frame):
     blurred = cv2.GaussianBlur(frame, (7, 7), 0)
     ycrcb = cv2.cvtColor(blurred, cv2.COLOR_BGR2YCrCb)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
 
-    ycrcb_mask = cv2.inRange(ycrcb, np.array([0, 133, 77]), np.array([255, 173, 127]))
-    hsv_mask_1 = cv2.inRange(hsv, np.array([0, 20, 40]), np.array([25, 255, 255]))
-    hsv_mask_2 = cv2.inRange(hsv, np.array([160, 20, 40]), np.array([180, 255, 255]))
-    mask = cv2.bitwise_or(ycrcb_mask, cv2.bitwise_or(hsv_mask_1, hsv_mask_2))
+    ycrcb_mask = cv2.inRange(ycrcb, np.array([0, 135, 85]), np.array([255, 180, 135]))
+    hsv_mask = cv2.inRange(hsv, np.array([0, 25, 45]), np.array([25, 180, 255]))
+    mask = cv2.bitwise_and(ycrcb_mask, hsv_mask)
 
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    mask = remove_face_regions(frame, mask)
     return cv2.GaussianBlur(mask, (5, 5), 0)
+
+
+def is_likely_hand_contour(contour, frame_shape):
+    area = cv2.contourArea(contour)
+    if area < 3500:
+        return False
+
+    frame_area = frame_shape[0] * frame_shape[1]
+    if area > frame_area * 0.45:
+        return False
+
+    x, y, w, h = cv2.boundingRect(contour)
+    if w == 0 or h == 0:
+        return False
+
+    aspect_ratio = w / h
+    extent = area / (w * h)
+    hull = cv2.convexHull(contour)
+    hull_area = cv2.contourArea(hull)
+    solidity = area / hull_area if hull_area else 0
+
+    return 0.18 <= aspect_ratio <= 2.2 and 0.18 <= extent <= 0.9 and solidity >= 0.35
 
 
 def angle_between(start, far, end):
@@ -79,14 +281,22 @@ def gesture_from_count(finger_count, contour_area, hull_area):
 
 
 def detect_gesture(frame):
+    landmark_detection = detect_gesture_with_landmarks(frame)
+    if landmark_detection is not None:
+        return landmark_detection
+
     output = frame.copy()
     mask = build_hand_mask(frame)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    if not contours:
+    hand_contours = [
+        contour for contour in contours if is_likely_hand_contour(contour, frame.shape)
+    ]
+
+    if not hand_contours:
         return output, mask, "No Hand"
 
-    contour = max(contours, key=cv2.contourArea)
+    contour = max(hand_contours, key=cv2.contourArea)
     contour_area = cv2.contourArea(contour)
 
     if contour_area < 3500:

@@ -1,7 +1,14 @@
-import cv2
 import numpy as np
 import streamlit as st
 from PIL import Image
+
+try:
+    import cv2
+except ImportError as error:
+    cv2 = None
+    CV2_IMPORT_ERROR = error
+else:
+    CV2_IMPORT_ERROR = None
 
 try:
     import mediapipe as mp
@@ -11,6 +18,14 @@ except ImportError:
 
 st.set_page_config(page_title="AI Hand Gesture Detection")
 st.title("AI Hand Gesture Motion Detection App")
+
+if cv2 is None:
+    st.error(
+        "OpenCV could not load. On Streamlit Cloud, set the app Python version "
+        "to 3.11 from Manage app -> Settings -> Python version, then reboot the app."
+    )
+    st.exception(CV2_IMPORT_ERROR)
+    st.stop()
 
 
 FACE_CASCADE = cv2.CascadeClassifier(

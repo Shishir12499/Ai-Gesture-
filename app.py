@@ -1,5 +1,3 @@
-import os
-
 import numpy as np
 import streamlit as st
 from PIL import Image
@@ -23,8 +21,11 @@ else:
 
 try:
     import mediapipe as mp
-except ImportError:
+except ImportError as error:
     mp = None
+    MEDIAPIPE_IMPORT_ERROR = error
+else:
+    MEDIAPIPE_IMPORT_ERROR = None
 
 
 st.set_page_config(page_title="AI Hand Gesture Detection")
@@ -38,13 +39,13 @@ if cv2 is None:
     st.stop()
 
 if mp is None:
-    st.warning(
-        "MediaPipe hand landmarks are not installed in this Python runtime, so the "
-        "app is using fallback contour detection. For best finger recognition, deploy "
-        "on Streamlit Cloud with Python 3.11 or 3.12."
+    st.error(
+        "MediaPipe is required for hand detection. On Streamlit Cloud, redeploy the "
+        "app with Python 3.11 or 3.12 so MediaPipe can install correctly."
     )
-else:
-    st.success("MediaPipe hand landmark detector is active.")
+    st.stop()
+
+st.success("MediaPipe hand landmark detector is active.")
 
 
 FACE_CASCADE = cv2.CascadeClassifier(
@@ -58,28 +59,8 @@ RTC_CONFIGURATION = (
 )
 
 
-def local_camera_enabled():
-    return os.environ.get("ENABLE_LOCAL_CAMERA", "").lower() in {"1", "true", "yes"}
-
-
-def open_local_camera():
-    backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if os.name == "nt" else [cv2.CAP_ANY]
-
-    for backend in backends:
-        for camera_index in range(4):
-            cap = cv2.VideoCapture(camera_index, backend)
-            if cap.isOpened():
-                return cap
-            cap.release()
-
-    return None
-
-
 @st.cache_resource
 def get_hand_detector():
-    if mp is None:
-        return None
-
     return mp.solutions.hands.Hands(
         static_image_mode=False,
         max_num_hands=2,
@@ -344,65 +325,10 @@ def gesture_from_count(finger_count, contour_area, hull_area, hand_count=1):
 
 def detect_gesture(frame):
     landmark_detection = detect_gesture_with_landmarks(frame)
-    if landmark_detection is not None:
-        return landmark_detection
-
-    output = frame.copy()
-    mask = build_hand_mask(frame)
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    hand_contours = [
-        contour for contour in contours if is_likely_hand_contour(contour, frame.shape)
-    ]
-
-    if not hand_contours:
-        return output, mask, "No Hand"
-
-    hand_contours = sorted(hand_contours, key=cv2.contourArea, reverse=True)[:2]
-    total_fingers = 0
-    total_area = 0
-    total_hull_area = 0
-
-    for contour in hand_contours:
-        contour_area = cv2.contourArea(contour)
-        if contour_area < 3500:
-            continue
-
-        hull_points = cv2.convexHull(contour)
-        hull_area = cv2.contourArea(hull_points)
-        fingers = count_fingers(contour)
-        total_fingers += fingers
-        total_area += contour_area
-        total_hull_area += hull_area
-
-        cv2.drawContours(output, [contour], -1, (0, 255, 0), 2)
-        cv2.drawContours(output, [hull_points], -1, (255, 0, 0), 2)
-
-    if total_area < 3500:
-        return output, mask, "No Hand"
-
-    gesture = gesture_from_count(
-        total_fingers,
-        total_area,
-        total_hull_area,
-        hand_count=len(hand_contours),
-    )
-
-    cv2.putText(
-        output,
-        gesture,
-        (30, 60),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        1.4,
-        (0, 255, 0),
-        3,
-    )
-    return output, mask, gesture
+    return landmark_detection
 
 
 input_options = ["Local live camera", "Browser camera", "Upload image"]
-if local_camera_enabled():
-    input_options.append("OpenCV local camera")
 
 source = st.radio(
     "Input",
@@ -436,7 +362,7 @@ elif source == "Browser camera":
         with st.expander("Detection mask"):
             st.image(mask, channels="GRAY")
 
-elif source == "Upload image":
+else:
     upload = st.file_uploader("Image", type=["jpg", "jpeg", "png"])
 
     if upload:
@@ -446,38 +372,3 @@ elif source == "Upload image":
         st.image(cv2.cvtColor(processed_frame, cv2.COLOR_BGR2RGB), channels="RGB")
         with st.expander("Detection mask"):
             st.image(mask, channels="GRAY")
-
-else:
-    st.info(
-        "This mode only works when the app is running on your own computer. "
-        "For Streamlit Cloud, use Local live camera."
-    )
-    run = st.checkbox("Start local camera")
-    frame_window = st.empty()
-    metric_slot = st.empty()
-
-    if run:
-        cap = open_local_camera()
-
-        if cap is None:
-            st.error(
-                "Camera not found on this machine. Close other camera apps, check camera "
-                "permission, or use Browser camera."
-            )
-        else:
-            try:
-                while run:
-                    ret, frame = cap.read()
-                    if not ret:
-                        st.error("Camera frame could not be read")
-                        break
-
-                    frame = cv2.flip(frame, 1)
-                    processed_frame, _, gesture = detect_gesture(frame)
-                    metric_slot.metric("Gesture", gesture)
-                    frame_window.image(
-                        cv2.cvtColor(processed_frame, cv2.COLOR_BGR2RGB),
-                        channels="RGB",
-                    )
-            finally:
-                cap.release()

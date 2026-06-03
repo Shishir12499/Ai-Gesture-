@@ -1,5 +1,5 @@
-streamlit==1.40.2
-opencv-python-headless==4.10.0.84
-numpy==1.26.4
-pillow==10.4.0
-mediapipe==0.10.14; python_version < "3.13"
+streamlit
+pillow
+numpy
+opencv-python-headless; python_version < "3.13"
+mediapipe; python_version < "3.13"

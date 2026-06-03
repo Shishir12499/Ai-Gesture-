@@ -37,6 +37,15 @@ if cv2 is None:
     )
     st.stop()
 
+if mp is None:
+    st.warning(
+        "MediaPipe hand landmarks are not installed in this Python runtime, so the "
+        "app is using fallback contour detection. For best finger recognition, deploy "
+        "on Streamlit Cloud with Python 3.11 or 3.12."
+    )
+else:
+    st.success("MediaPipe hand landmark detector is active.")
+
 
 FACE_CASCADE = cv2.CascadeClassifier(
     cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
@@ -321,15 +330,13 @@ def count_fingers(contour):
     return min(valid_gaps + 1, 5) if valid_gaps else 0
 
 
-def gesture_from_count(finger_count, contour_area, hull_area):
+def gesture_from_count(finger_count, contour_area, hull_area, hand_count=1):
     if contour_area < 3500:
         return "No Hand"
 
     solidity = contour_area / hull_area if hull_area else 0
-    if finger_count == 0 and solidity > 0.78:
+    if finger_count == 0 and hand_count == 1 and solidity > 0.78:
         return "Fist"
-    if finger_count >= 5:
-        return "Open Palm (5 Fingers)"
     if finger_count == 1:
         return "1 Finger"
     return f"{finger_count} Fingers"
@@ -351,19 +358,36 @@ def detect_gesture(frame):
     if not hand_contours:
         return output, mask, "No Hand"
 
-    contour = max(hand_contours, key=cv2.contourArea)
-    contour_area = cv2.contourArea(contour)
+    hand_contours = sorted(hand_contours, key=cv2.contourArea, reverse=True)[:2]
+    total_fingers = 0
+    total_area = 0
+    total_hull_area = 0
 
-    if contour_area < 3500:
+    for contour in hand_contours:
+        contour_area = cv2.contourArea(contour)
+        if contour_area < 3500:
+            continue
+
+        hull_points = cv2.convexHull(contour)
+        hull_area = cv2.contourArea(hull_points)
+        fingers = count_fingers(contour)
+        total_fingers += fingers
+        total_area += contour_area
+        total_hull_area += hull_area
+
+        cv2.drawContours(output, [contour], -1, (0, 255, 0), 2)
+        cv2.drawContours(output, [hull_points], -1, (255, 0, 0), 2)
+
+    if total_area < 3500:
         return output, mask, "No Hand"
 
-    hull_points = cv2.convexHull(contour)
-    hull_area = cv2.contourArea(hull_points)
-    fingers = count_fingers(contour)
-    gesture = gesture_from_count(fingers, contour_area, hull_area)
+    gesture = gesture_from_count(
+        total_fingers,
+        total_area,
+        total_hull_area,
+        hand_count=len(hand_contours),
+    )
 
-    cv2.drawContours(output, [contour], -1, (0, 255, 0), 2)
-    cv2.drawContours(output, [hull_points], -1, (255, 0, 0), 2)
     cv2.putText(
         output,
         gesture,

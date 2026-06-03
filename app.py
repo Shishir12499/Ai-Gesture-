@@ -40,8 +40,10 @@ if cv2 is None:
 
 if mp is None:
     st.error(
-        "MediaPipe is required for hand detection. On Streamlit Cloud, redeploy the "
-        "app with Python 3.11 or 3.12 so MediaPipe can install correctly."
+        "MediaPipe is required for hand detection. The repository now includes "
+        "environment.yml with Python 3.11 and MediaPipe. If you still see this on "
+        "Streamlit Cloud, delete the existing app and deploy it again so Cloud creates "
+        "a fresh Python 3.11 environment."
     )
     st.stop()
 

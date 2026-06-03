@@ -32,19 +32,19 @@ st.set_page_config(page_title="AI Hand Gesture Detection")
 st.title("AI Hand Gesture Motion Detection App")
 
 if cv2 is None:
-    st.error(
-        "OpenCV could not load. On Streamlit Cloud, set the app Python version "
-        "to 3.11 or redeploy after installing the latest opencv-python-headless."
-    )
+    st.error("OpenCV could not load.")
+    if 'CV2_IMPORT_ERROR' in globals() and CV2_IMPORT_ERROR is not None:
+        st.write(f"Import error: {CV2_IMPORT_ERROR}")
+    st.markdown("**Fix (local):** install dependencies and run locally")
+    st.code("python -m pip install -r requirements.txt\nstreamlit run app.py")
     st.stop()
 
 if mp is None:
-    st.error(
-        "MediaPipe is required for hand detection. The repository now includes "
-        "environment.yml with Python 3.11 and MediaPipe. If you still see this on "
-        "Streamlit Cloud, delete the existing app and deploy it again so Cloud creates "
-        "a fresh Python 3.11 environment."
-    )
+    st.error("MediaPipe is required for hand detection.")
+    if 'MEDIAPIPE_IMPORT_ERROR' in globals() and MEDIAPIPE_IMPORT_ERROR is not None:
+        st.write(f"Import error: {MEDIAPIPE_IMPORT_ERROR}")
+    st.markdown("**Fix (local):** install dependencies and run locally")
+    st.code("python -m pip install -r requirements.txt\nstreamlit run app.py")
     st.stop()
 
 st.success("MediaPipe hand landmark detector is active.")
@@ -330,7 +330,10 @@ def detect_gesture(frame):
     return landmark_detection
 
 
-input_options = ["Local live camera", "Browser camera", "Upload image"]
+if webrtc_streamer is None:
+    input_options = ["Browser camera", "Upload image"]
+else:
+    input_options = ["Local live camera", "Browser camera", "Upload image"]
 
 source = st.radio(
     "Input",

@@ -34,10 +34,8 @@ FACE_CASCADE = cv2.CascadeClassifier(
 )
 
 
-def is_streamlit_cloud():
-    return os.environ.get("STREAMLIT_RUNTIME_ENV") == "cloud" or bool(
-        os.environ.get("STREAMLIT_SHARING_MODE")
-    )
+def local_camera_enabled():
+    return os.environ.get("ENABLE_LOCAL_CAMERA", "").lower() in {"1", "true", "yes"}
 
 
 def open_local_camera():
@@ -357,7 +355,7 @@ def detect_gesture(frame):
 
 
 input_options = ["Browser camera", "Upload image"]
-if not is_streamlit_cloud():
+if local_camera_enabled():
     input_options.append("Local live camera")
 
 source = st.radio(

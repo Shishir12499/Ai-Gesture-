@@ -5,6 +5,15 @@ import streamlit as st
 from PIL import Image
 
 try:
+    import av
+    from streamlit_webrtc import RTCConfiguration, VideoProcessorBase, webrtc_streamer
+except ImportError:
+    av = None
+    RTCConfiguration = None
+    VideoProcessorBase = object
+    webrtc_streamer = None
+
+try:
     import cv2
 except ImportError as error:
     cv2 = None
@@ -31,6 +40,12 @@ if cv2 is None:
 
 FACE_CASCADE = cv2.CascadeClassifier(
     cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+)
+
+RTC_CONFIGURATION = (
+    RTCConfiguration({"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]})
+    if RTCConfiguration is not None
+    else None
 )
 
 
@@ -69,6 +84,13 @@ def image_file_to_bgr(image_file):
     image = Image.open(image_file).convert("RGB")
     rgb = np.array(image)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+
+class GestureVideoProcessor(VideoProcessorBase):
+    def recv(self, frame):
+        image = frame.to_ndarray(format="bgr24")
+        processed_frame, _, _ = detect_gesture(image)
+        return av.VideoFrame.from_ndarray(processed_frame, format="bgr24")
 
 
 def landmark_point(landmarks, index):
@@ -354,9 +376,9 @@ def detect_gesture(frame):
     return output, mask, gesture
 
 
-input_options = ["Browser camera", "Upload image"]
+input_options = ["Local live camera", "Browser camera", "Upload image"]
 if local_camera_enabled():
-    input_options.append("Local live camera")
+    input_options.append("OpenCV local camera")
 
 source = st.radio(
     "Input",
@@ -364,7 +386,22 @@ source = st.radio(
     horizontal=True,
 )
 
-if source == "Browser camera":
+if source == "Local live camera":
+    if webrtc_streamer is None:
+        st.error(
+            "Live camera dependency is missing. Redeploy after installing "
+            "streamlit-webrtc from requirements.txt."
+        )
+    else:
+        webrtc_streamer(
+            key="gesture-live-camera",
+            video_processor_factory=GestureVideoProcessor,
+            rtc_configuration=RTC_CONFIGURATION,
+            media_stream_constraints={"video": True, "audio": False},
+            async_processing=True,
+        )
+
+elif source == "Browser camera":
     photo = st.camera_input("Camera")
 
     if photo:
@@ -389,7 +426,7 @@ elif source == "Upload image":
 else:
     st.info(
         "This mode only works when the app is running on your own computer. "
-        "For Streamlit Cloud, use Browser camera."
+        "For Streamlit Cloud, use Local live camera."
     )
     run = st.checkbox("Start local camera")
     frame_window = st.empty()

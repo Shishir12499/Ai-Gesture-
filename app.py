@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import streamlit as st
 from PIL import Image
@@ -30,6 +32,25 @@ if cv2 is None:
 FACE_CASCADE = cv2.CascadeClassifier(
     cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
 )
+
+
+def is_streamlit_cloud():
+    return os.environ.get("STREAMLIT_RUNTIME_ENV") == "cloud" or bool(
+        os.environ.get("STREAMLIT_SHARING_MODE")
+    )
+
+
+def open_local_camera():
+    backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if os.name == "nt" else [cv2.CAP_ANY]
+
+    for backend in backends:
+        for camera_index in range(4):
+            cap = cv2.VideoCapture(camera_index, backend)
+            if cap.isOpened():
+                return cap
+            cap.release()
+
+    return None
 
 
 @st.cache_resource
@@ -335,9 +356,13 @@ def detect_gesture(frame):
     return output, mask, gesture
 
 
+input_options = ["Browser camera", "Upload image"]
+if not is_streamlit_cloud():
+    input_options.append("Local live camera")
+
 source = st.radio(
     "Input",
-    ["Browser camera", "Upload image", "Local live camera"],
+    input_options,
     horizontal=True,
 )
 
@@ -364,15 +389,22 @@ elif source == "Upload image":
             st.image(mask, channels="GRAY")
 
 else:
+    st.info(
+        "This mode only works when the app is running on your own computer. "
+        "For Streamlit Cloud, use Browser camera."
+    )
     run = st.checkbox("Start local camera")
     frame_window = st.empty()
     metric_slot = st.empty()
 
     if run:
-        cap = cv2.VideoCapture(0)
+        cap = open_local_camera()
 
-        if not cap.isOpened():
-            st.error("Camera not found on this machine")
+        if cap is None:
+            st.error(
+                "Camera not found on this machine. Close other camera apps, check camera "
+                "permission, or use Browser camera."
+            )
         else:
             try:
                 while run:

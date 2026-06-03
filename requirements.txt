@@ -1,5 +1,5 @@
 streamlit
 pillow
 numpy
-opencv-python-headless; python_version < "3.13"
+opencv-python-headless>=4.13.0.92
 mediapipe; python_version < "3.13"

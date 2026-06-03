@@ -22,9 +22,8 @@ st.title("AI Hand Gesture Motion Detection App")
 if cv2 is None:
     st.error(
         "OpenCV could not load. On Streamlit Cloud, set the app Python version "
-        "to 3.11 from Manage app -> Settings -> Python version, then reboot the app."
+        "to 3.11 or redeploy after installing the latest opencv-python-headless."
     )
-    st.exception(CV2_IMPORT_ERROR)
     st.stop()
 
 

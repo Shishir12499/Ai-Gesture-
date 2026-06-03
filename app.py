@@ -1,81 +1,149 @@
 import streamlit as st
 import cv2
 import mediapipe as mp
-import numpy as np
+from math import acos, degrees, sqrt
 
+st.set_page_config(page_title="AI Hand Gesture Detection")
 st.title("AI Hand Gesture Motion Detection App")
 
 run = st.checkbox("Start Camera")
-FRAME_WINDOW = st.image([])
+FRAME_WINDOW = st.empty()
 
 mp_hands = mp.solutions.hands
 mp_draw = mp.solutions.drawing_utils
+
+
+def landmark_distance(first, second):
+    return sqrt(
+        (first.x - second.x) ** 2
+        + (first.y - second.y) ** 2
+        + (first.z - second.z) ** 2
+    )
+
+
+def joint_angle(first, middle, last):
+    first_vector = (
+        first.x - middle.x,
+        first.y - middle.y,
+        first.z - middle.z
+    )
+    last_vector = (
+        last.x - middle.x,
+        last.y - middle.y,
+        last.z - middle.z
+    )
+    dot = sum(a * b for a, b in zip(first_vector, last_vector))
+    first_length = sqrt(sum(value * value for value in first_vector))
+    last_length = sqrt(sum(value * value for value in last_vector))
+
+    if first_length == 0 or last_length == 0:
+        return 0
+
+    cosine = dot / (first_length * last_length)
+    cosine = max(-1, min(1, cosine))
+    return degrees(acos(cosine))
+
+
+def is_finger_open(landmarks, mcp, pip, dip, tip):
+    wrist = landmarks[0]
+    tip_distance = landmark_distance(wrist, landmarks[tip])
+    pip_distance = landmark_distance(wrist, landmarks[pip])
+    pip_angle = joint_angle(landmarks[mcp], landmarks[pip], landmarks[dip])
+    dip_angle = joint_angle(landmarks[pip], landmarks[dip], landmarks[tip])
+
+    return tip_distance > pip_distance * 1.08 and pip_angle > 135 and dip_angle > 140
+
+
+def is_thumb_extended_for_palm(landmarks):
+    wrist = landmarks[0]
+    thumb_tip = landmarks[4]
+    thumb_ip = landmarks[3]
+
+    return (
+        joint_angle(landmarks[2], thumb_ip, thumb_tip) > 135
+        and landmark_distance(wrist, thumb_tip)
+        > landmark_distance(wrist, thumb_ip) * 1.03
+    )
+
+
 def count_fingers(hand_landmarks):
-    finger_tips = [8, 12, 16, 20]
-    count = 0
+    landmarks = hand_landmarks.landmark
 
-    # Thumb
-    if hand_landmarks.landmark[4].x < hand_landmarks.landmark[3].x:
-        count += 1
+    fingers = [
+        (5, 6, 7, 8),
+        (9, 10, 11, 12),
+        (13, 14, 15, 16),
+        (17, 18, 19, 20),
+    ]
 
-    # Other fingers
-    for tip in finger_tips:
-        if hand_landmarks.landmark[tip].y < hand_landmarks.landmark[tip - 2].y:
-            count += 1
+    open_fingers = [
+        is_finger_open(landmarks, mcp, pip, dip, tip)
+        for mcp, pip, dip, tip in fingers
+    ]
+
+    count = sum(open_fingers)
+
+    if all(open_fingers) and is_thumb_extended_for_palm(landmarks):
+        return 5
 
     return count
 
-cap = cv2.VideoCapture(0)
 
-with mp_hands.Hands(
-    max_num_hands=1,
-    min_detection_confidence=0.7,
-    min_tracking_confidence=0.7
-) as hands:
+def gesture_from_count(finger_count):
+    if finger_count == 0:
+        return "Fist"
+    if finger_count == 5:
+        return "Open Palm (5 Fingers)"
+    if finger_count == 1:
+        return "1 Finger"
+    return f"{finger_count} Fingers"
 
-    while run:
-        ret, frame = cap.read()
-        if not ret:
-            st.error("Camera not found")
-            break
 
-        frame = cv2.flip(frame, 1)
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        result = hands.process(rgb)
+if run:
+    cap = cv2.VideoCapture(0)
 
-        gesture = "No Hand"
+    if not cap.isOpened():
+        st.error("Camera not found")
+    else:
+        try:
+            with mp_hands.Hands(
+                max_num_hands=1,
+                min_detection_confidence=0.7,
+                min_tracking_confidence=0.7
+            ) as hands:
+                while run:
+                    ret, frame = cap.read()
+                    if not ret:
+                        st.error("Camera frame could not be read")
+                        break
 
-        if result.multi_hand_landmarks:
-            for hand_landmarks in result.multi_hand_landmarks:
-                mp_draw.draw_landmarks(
-                    frame,
-                    hand_landmarks,
-                    mp_hands.HAND_CONNECTIONS
-                )
+                    frame = cv2.flip(frame, 1)
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    result = hands.process(rgb)
 
-                fingers = count_fingers(hand_landmarks)
+                    gesture = "No Hand"
 
-                if fingers == 0:
-                    gesture = "Fist"
-                elif fingers == 1:
-                    gesture = "One Finger"
-                elif fingers == 2:
-                    gesture = "Peace"
-                elif fingers == 5:
-                    gesture = "Open Palm"
-                else:
-                    gesture = f"{fingers} Fingers"
+                    if result.multi_hand_landmarks:
+                        for hand_landmarks in result.multi_hand_landmarks:
+                            mp_draw.draw_landmarks(
+                                frame,
+                                hand_landmarks,
+                                mp_hands.HAND_CONNECTIONS
+                            )
 
-        cv2.putText(
-            frame,
-            gesture,
-            (30, 60),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1.5,
-            (0, 255, 0),
-            3
-        )
+                            fingers = count_fingers(hand_landmarks)
+                            gesture = gesture_from_count(fingers)
 
-        FRAME_WINDOW.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                    cv2.putText(
+                        frame,
+                        gesture,
+                        (30, 60),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        1.5,
+                        (0, 255, 0),
+                        3
+                    )
 
-cap.release()
+                    FRAME_WINDOW.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        finally:
+            cap.release()
